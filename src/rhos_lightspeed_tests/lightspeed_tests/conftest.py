@@ -1,13 +1,18 @@
 """Shared pytest fixtures."""
 
+from copy import deepcopy
+
 import pytest
 
+from rhos_lightspeed_tests import CONFIG_KEY
 from rhos_lightspeed_tests.lib.client import RHOSLightspeedClient
 from rhos_lightspeed_tests.lib.config import load_config
 
 
 @pytest.fixture
-def config():
+def config(pytestconfig):
+    if CONFIG_KEY in pytestconfig.stash:
+        return deepcopy(pytestconfig.stash[CONFIG_KEY])
     return load_config()
 
 

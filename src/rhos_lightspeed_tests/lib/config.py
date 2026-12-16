@@ -2,95 +2,116 @@
 
 import os
 from pathlib import Path
+from typing import Annotated
 
 import yaml
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    PositiveFloat,
+    PositiveInt,
+    ValidationError,
+)
 
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("default.yaml")
 
 
+def _validate_url(value: str) -> str:
+    if value:
+        HttpUrl(value)
+    return value
+
+
+ServiceURL = Annotated[str, AfterValidator(_validate_url)]
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        validate_assignment=True,
+        hide_input_in_errors=True,
+        allow_inf_nan=False,
+    )
+
+
+class LightspeedStack(_Section):
+    container: str = ""
+    label_selector: str = ""
+
+
+class Lightspeed(_Section):
+    base_url: ServiceURL = Field(min_length=1)
+    api_prefix: str = Field(pattern=r"^/")
+    timeout: PositiveInt
+    verify_tls: bool
+    namespace: str = ""
+    lightspeed_stack: LightspeedStack = LightspeedStack()
+
+
+class Query(_Section):
+    default_question: str = Field(min_length=1)
+
+
+class Goose(_Section):
+    model: str = ""
+
+
+class Prometheus(_Section):
+    url: ServiceURL = ""
+    ca_cert_path: str = ""
+    api_timeout: PositiveFloat = 10.0
+    scrape_timeout: PositiveFloat = 120.0
+
+
+class OpenShift(_Section):
+    service_account_token_path: str = ""
+    api_server_ca_cert_path: str = ""
+    kubeconfig_path: str = ""
+    timeout: PositiveInt = 300
+
+
+class AssistantPod(_Section):
+    namespace: str = ""
+    name: str = ""
+
+
+class Config(_Section):
+    rhos_lightspeed: Lightspeed
+    query: Query
+    goose: Goose = Goose()
+    prometheus: Prometheus = Prometheus()
+    openshift: OpenShift = OpenShift()
+    openstack_assistant_pod: AssistantPod = AssistantPod()
+
+
 def load_config(config_path: str | None = None) -> dict:
-    path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
-    with open(path) as f:
-        config = yaml.safe_load(f)
+    path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
+    try:
+        with path.open(encoding="utf-8") as f:
+            config = Config.model_validate(yaml.safe_load(f), strict=True)
+    except (OSError, UnicodeError, yaml.YAMLError, ValidationError) as exc:
+        raise ValueError(f"Cannot load configuration {path}: {exc}") from exc
 
-    config["rhos_lightspeed"]["base_url"] = os.environ.get(
-        "RHOS_LIGHTSPEED_URL",
-        config["rhos_lightspeed"]["base_url"],
+    ls = config.rhos_lightspeed
+    ls.base_url = os.environ.get("RHOS_LIGHTSPEED_URL", ls.base_url)
+    ls.namespace = os.environ.get("RHOS_LIGHTSPEED_NAMESPACE", ls.namespace)
+    stack = ls.lightspeed_stack
+    stack.container = os.environ.get("RHOS_LIGHTSPEED_STACK_CONTAINER", stack.container)
+    stack.label_selector = os.environ.get(
+        "RHOS_LIGHTSPEED_STACK_LABEL_SELECTOR", stack.label_selector
     )
+    config.goose.model = os.environ.get("RHOS_LIGHTSPEED_MODEL", config.goose.model)
 
-    config["rhos_lightspeed"]["token"] = os.environ.get(
-        "RHOS_LIGHTSPEED_TOKEN",
-        "",
-    )
+    for name in ("prometheus", "openshift", "openstack_assistant_pod"):
+        section = getattr(config, name)
+        for field in type(section).model_fields:
+            variable = f"RHOS_LIGHTSPEED_{name}_{field}".upper()
+            if variable in os.environ:
+                setattr(section, field, os.environ[variable])
 
-    rhos_lightspeed = config["rhos_lightspeed"]
-    rhos_lightspeed["namespace"] = os.environ.get(
-        "RHOS_LIGHTSPEED_NAMESPACE",
-        rhos_lightspeed.get("namespace", ""),
-    )
-
-    lightspeed_stack = rhos_lightspeed.setdefault("lightspeed_stack", {})
-    lightspeed_stack["container"] = os.environ.get(
-        "RHOS_LIGHTSPEED_STACK_CONTAINER",
-        lightspeed_stack.get("container", ""),
-    )
-    lightspeed_stack["label_selector"] = os.environ.get(
-        "RHOS_LIGHTSPEED_STACK_LABEL_SELECTOR",
-        lightspeed_stack.get("label_selector", ""),
-    )
-
-    goose = config.setdefault("goose", {})
-    goose["model"] = os.environ.get("RHOS_LIGHTSPEED_MODEL", goose.get("model", ""))
-
-    prometheus = config.setdefault("prometheus", {})
-    prometheus["url"] = os.environ.get(
-        "RHOS_LIGHTSPEED_PROMETHEUS_URL", prometheus.get("url", "")
-    )
-    prometheus["ca_cert_path"] = os.environ.get(
-        "RHOS_LIGHTSPEED_PROMETHEUS_CA_CERT_PATH",
-        prometheus.get("ca_cert_path", ""),
-    )
-    prometheus["api_timeout"] = float(
-        os.environ.get(
-            "RHOS_LIGHTSPEED_PROMETHEUS_API_TIMEOUT",
-            prometheus.get("api_timeout", 10),
-        )
-    )
-    prometheus["scrape_timeout"] = float(
-        os.environ.get(
-            "RHOS_LIGHTSPEED_PROMETHEUS_SCRAPE_TIMEOUT",
-            prometheus.get("scrape_timeout", 120),
-        )
-    )
-
-    openshift = config.setdefault("openshift", {})
-    openshift["service_account_token_path"] = os.environ.get(
-        "RHOS_LIGHTSPEED_OPENSHIFT_SERVICE_ACCOUNT_TOKEN_PATH",
-        openshift.get("service_account_token_path", ""),
-    )
-    openshift["api_server_ca_cert_path"] = os.environ.get(
-        "RHOS_LIGHTSPEED_OPENSHIFT_API_SERVER_CA_CERT_PATH",
-        openshift.get("api_server_ca_cert_path", ""),
-    )
-    openshift["kubeconfig_path"] = os.environ.get(
-        "RHOS_LIGHTSPEED_OPENSHIFT_KUBECONFIG_PATH",
-        openshift.get("kubeconfig_path", ""),
-    )
-    openshift["timeout"] = int(
-        os.environ.get(
-            "RHOS_LIGHTSPEED_OPENSHIFT_TIMEOUT",
-            openshift.get("timeout", 300),
-        )
-    )
-
-    assistant_pod = config.setdefault("openstack_assistant_pod", {})
-    assistant_pod["namespace"] = os.environ.get(
-        "RHOS_LIGHTSPEED_OPENSTACK_ASSISTANT_POD_NAMESPACE",
-        assistant_pod.get("namespace", ""),
-    )
-    assistant_pod["name"] = os.environ.get(
-        "RHOS_LIGHTSPEED_OPENSTACK_ASSISTANT_POD_NAME",
-        assistant_pod.get("name", ""),
-    )
-
-    return config
+    result = config.model_dump()
+    result["rhos_lightspeed"]["token"] = os.environ.get("RHOS_LIGHTSPEED_TOKEN", "")
+    return result

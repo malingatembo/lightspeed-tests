@@ -23,8 +23,49 @@ as an alias.
 
 ## Configuration
 
-The tests load the default config from `src/rhos_lightspeed_tests/lib/default.yaml`.
-Configure the service through environment variables:
+By default the tests use the [bundled YAML file](src/rhos_lightspeed_tests/lib/default.yaml).
+Use `--config` to select a different file. Relative paths start in the current
+directory. For example, save this minimal configuration as `lightspeed-tests-config.yaml`:
+
+```yaml
+rhos_lightspeed:
+  base_url: https://lightspeed.example.org
+  api_prefix: /v1
+  timeout: 30
+  verify_tls: true
+query:
+  default_question: What is OpenStack?
+```
+
+```bash
+lightspeed-tests --config lightspeed-tests-config.yaml
+lightspeed-tests --config lightspeed-tests-config.yaml -k query_returns_response
+```
+
+The selected file replaces the bundled file. The fields above are required.
+Use an HTTP or HTTPS origin without `/v1`, an API prefix starting with `/`, a
+positive integer timeout in seconds, a YAML boolean for `verify_tls`, and a
+nonempty question. Missing files, invalid values and unknown keys stop the run
+before test collection.
+
+The following settings are optional. Values are strings unless indicated.
+Copy the bundled file to keep its in-cluster settings for Assistant tests.
+
+| Section | Fields | Defaults when omitted |
+| --- | --- | --- |
+| `rhos_lightspeed` | `namespace` | Empty |
+| `rhos_lightspeed.lightspeed_stack` | `container`, `label_selector` | Empty |
+| `goose` | `model` | Empty |
+| `prometheus` | `url` (HTTP or HTTPS), `ca_cert_path` | Empty |
+| `prometheus` | `api_timeout`, `scrape_timeout` (positive numbers in seconds) | 10, 120 |
+| `openshift` | `service_account_token_path`, `api_server_ca_cert_path`, `kubeconfig_path` | Empty |
+| `openshift` | `timeout` (positive integer in seconds) | 300 |
+| `openstack_assistant_pod` | `namespace`, `name` | Empty |
+
+### Environment overrides
+
+After validation, environment variables override values in either file.
+Supply the bearer token only through `RHOS_LIGHTSPEED_TOKEN`. For example:
 
 ```bash
 export RHOS_LIGHTSPEED_URL="https://localhost:8443"
@@ -32,10 +73,15 @@ export RHOS_LIGHTSPEED_TOKEN="<Lightspeed bearer token>"
 export RHOS_LIGHTSPEED_MODEL="<same value as Goose LIGHTSPEED_MODEL>"
 ```
 
-`RHOS_LIGHTSPEED_URL` and `RHOS_LIGHTSPEED_MODEL` can override the URL and model
-from the default config. Use a service origin without `/v1`. With the test-operator
-playbook, supply `lightspeed_model`. For Goose API tests, set the model to the Goose
+`RHOS_LIGHTSPEED_URL` overrides `rhos_lightspeed.base_url` and
+`RHOS_LIGHTSPEED_MODEL` overrides `goose.model`. With the test-operator playbook,
+supply `lightspeed_model`. For Goose API tests, set the model to the Goose
 container's `LIGHTSPEED_MODEL` value.
+
+For `prometheus`, `openshift` and `openstack_assistant_pod`, use
+`RHOS_LIGHTSPEED_<SECTION>_<FIELD>` in uppercase, for example
+`RHOS_LIGHTSPEED_PROMETHEUS_SCRAPE_TIMEOUT`. See the Assistant example below
+for namespace and stack overrides.
 
 If you run the tests outside of OpenShift, you need to have a running port forward
 for the `lightspeed-app-server` service. For example:
@@ -174,7 +220,7 @@ rhos-lightspeed-tests/
 │   ├── lib/                         # Shared test library
 │   │   ├── acp.py                   # OpenStack Assistant ACP client
 │   │   ├── client.py                # API client (query, health)
-│   │   ├── config.py                # Loads defaults and environment overrides
+│   │   ├── config.py                # Validates YAML and applies environment overrides
 │   │   ├── default.yaml             # Bundled default configuration
 │   │   └── openshift.py             # OpenShift cluster access helpers
 │   ├── lightspeed_tests/            # Service-facing test suite

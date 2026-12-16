@@ -1,0 +1,74 @@
+"""Tests for Lightspeed YAML configuration and environment overrides."""
+
+import os
+
+import pytest
+import yaml
+
+from rhos_lightspeed_tests.lib.config import DEFAULT_CONFIG_PATH, load_config
+
+
+@pytest.fixture(autouse=True)
+def clear_environment(monkeypatch):
+    for name in list(os.environ):
+        if name.startswith("RHOS_LIGHTSPEED_"):
+            monkeypatch.delenv(name)
+
+
+def test_default_config():
+    config = load_config()
+
+    assert config["rhos_lightspeed"]["base_url"] == "https://lightspeed-app-server:8443"
+    assert config["rhos_lightspeed"]["token"] == ""
+    assert config["openstack_assistant_pod"]["name"] == "openstack-assistant"
+
+
+def test_environment_overrides(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text(DEFAULT_CONFIG_PATH.read_text())
+    monkeypatch.setenv("RHOS_LIGHTSPEED_URL", "https://example.org")
+    monkeypatch.setenv("RHOS_LIGHTSPEED_TOKEN", "test-value")
+    monkeypatch.setenv("RHOS_LIGHTSPEED_MODEL", "test-model")
+    monkeypatch.setenv("RHOS_LIGHTSPEED_NAMESPACE", "test-ns")
+    monkeypatch.setenv("RHOS_LIGHTSPEED_STACK_CONTAINER", "api")
+    monkeypatch.setenv("RHOS_LIGHTSPEED_STACK_LABEL_SELECTOR", "app=test")
+    monkeypatch.setenv("RHOS_LIGHTSPEED_PROMETHEUS_API_TIMEOUT", "2.5")
+    monkeypatch.setenv("RHOS_LIGHTSPEED_OPENSHIFT_TIMEOUT", "45")
+    monkeypatch.setenv("RHOS_LIGHTSPEED_OPENSTACK_ASSISTANT_POD_NAME", "assistant")
+
+    config = load_config(str(path))
+
+    ls = config["rhos_lightspeed"]
+    assert ls["base_url"] == "https://example.org"
+    assert ls["token"] == os.environ["RHOS_LIGHTSPEED_TOKEN"]
+    assert ls["namespace"] == "test-ns"
+    assert ls["lightspeed_stack"] == {"container": "api", "label_selector": "app=test"}
+    assert config["goose"]["model"] == "test-model"
+    assert config["prometheus"]["api_timeout"] == 2.5
+    assert config["openshift"]["timeout"] == 45
+    assert config["openstack_assistant_pod"]["name"] == "assistant"
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("rhos_lightspeed", "base_url", "invalid"),
+        ("rhos_lightspeed", "verify_tls", "false"),
+        ("rhos_lightspeed", "timeout", True),
+        ("rhos_lightspeed", "lightspeed_stack", []),
+        ("query", "default_question", ""),
+        ("prometheus", "scrape_timeout", -1),
+        ("openshift", "timout", 5),
+    ],
+)
+def test_invalid_field(tmp_path, section, key, value):
+    config = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())
+    config[section][key] = value
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+
+    with pytest.raises(ValueError) as exc:
+        load_config(str(path))
+
+    assert str(path) in str(exc.value)
+    assert f"{section}.{key}" in str(exc.value)
