@@ -17,24 +17,20 @@ Or install the standalone command directly from GitHub:
 uv tool install --python 3.12 git+https://github.com/openstack-k8s-operators/lightspeed-tests.git
 ```
 
-The package includes the tests and their default configuration. Once installed,
+The package includes the tests. Once installed,
 `lightspeed-tests` works from any directory. `lightspeed-test` is also available
 as an alias.
 
 ## Configuration
 
-By default the tests use the [bundled YAML file](src/rhos_lightspeed_tests/lib/default.yaml).
-Use `--config` to select a different file. Relative paths start in the current
-directory. For example, save this minimal configuration as `lightspeed-tests-config.yaml`:
+Run `lightspeed-tests` with the built-in settings, or use `--config` to
+override individual settings for a deployment. Relative paths start in the
+current directory. For example, save this as `lightspeed-tests-config.yaml`:
 
 ```yaml
 rhos_lightspeed:
   base_url: https://lightspeed.example.org
-  api_prefix: /v1
-  timeout: 30
   verify_tls: true
-query:
-  default_question: What is OpenStack?
 ```
 
 ```bash
@@ -42,29 +38,35 @@ lightspeed-tests --config lightspeed-tests-config.yaml
 lightspeed-tests --config lightspeed-tests-config.yaml -k query_returns_response
 ```
 
-The selected file replaces the bundled file. The fields above are required.
-Use an HTTP or HTTPS origin without `/v1`, an API prefix starting with `/`, a
-positive integer timeout in seconds, a YAML boolean for `verify_tls`, and a
-nonempty question. Missing files, invalid values and unknown keys stop the run
-before test collection.
+The command uses the following [defaults](src/rhos_lightspeed_tests/lib/config.py)
+for settings omitted from the YAML. The file must contain a mapping.
+Missing files, unknown keys and invalid values stop the run before pytest
+collects tests. Use an HTTP(S) origin for `base_url`, a path starting with
+`/` for `api_prefix`, a YAML boolean for `verify_tls`, and a nonempty
+`default_question`. Timeouts are positive numbers of seconds. Lightspeed
+and OpenShift timeouts must be integers.
 
-The following settings are optional. Values are strings unless indicated.
-Copy the bundled file to keep its in-cluster settings for Assistant tests.
-
-| Section | Fields | Defaults when omitted |
+| Section | Setting | Default |
 | --- | --- | --- |
-| `rhos_lightspeed` | `namespace` | Empty |
-| `rhos_lightspeed.lightspeed_stack` | `container`, `label_selector` | Empty |
+| `rhos_lightspeed` | `base_url` | `https://lightspeed-app-server:8443` |
+| `rhos_lightspeed` | `api_prefix`, `timeout`, `verify_tls` | `/v1`, `30`, `false` |
+| `rhos_lightspeed` | `namespace` | `openstack-lightspeed` |
+| `rhos_lightspeed.lightspeed_stack` | `container` | `lightspeed-service-api` |
+| `rhos_lightspeed.lightspeed_stack` | `label_selector` | `app.kubernetes.io/component=app-server,app.kubernetes.io/managed-by=openstack-lightspeed-operator` |
+| `query` | `default_question` | `What is OpenStack?` |
 | `goose` | `model` | Empty |
 | `prometheus` | `url` (HTTP or HTTPS), `ca_cert_path` | Empty |
-| `prometheus` | `api_timeout`, `scrape_timeout` (positive numbers in seconds) | 10, 120 |
-| `openshift` | `service_account_token_path`, `api_server_ca_cert_path`, `kubeconfig_path` | Empty |
-| `openshift` | `timeout` (positive integer in seconds) | 300 |
-| `openstack_assistant_pod` | `namespace`, `name` | Empty |
+| `prometheus` | `api_timeout`, `scrape_timeout` | `10`, `120` |
+| `openshift` | `service_account_token_path` | `/var/run/secrets/kubernetes.io/serviceaccount/token` |
+| `openshift` | `api_server_ca_cert_path` | `/var/run/secrets/kubernetes.io/serviceaccount/ca.crt` |
+| `openshift` | `kubeconfig_path`, `timeout` | Empty, `300` |
+| `openstack_assistant_pod` | `namespace`, `name` | `openstack`, `openstack-assistant` |
 
 ### Environment overrides
 
-After validation, environment variables override values in either file.
+Supported environment variables take precedence over the YAML and the built-in
+defaults. For example, if the file points to staging and `RHOS_LIGHTSPEED_URL`
+points to the lab, the tests use the lab.
 Supply the bearer token only through `RHOS_LIGHTSPEED_TOKEN`. For example:
 
 ```bash
@@ -221,7 +223,6 @@ rhos-lightspeed-tests/
 │   │   ├── acp.py                   # OpenStack Assistant ACP client
 │   │   ├── client.py                # API client (query, health)
 │   │   ├── config.py                # Validates YAML and applies environment overrides
-│   │   ├── default.yaml             # Bundled default configuration
 │   │   └── openshift.py             # OpenShift cluster access helpers
 │   ├── lightspeed_tests/            # Service-facing test suite
 │   │   ├── conftest.py              # Shared fixtures (config, client)

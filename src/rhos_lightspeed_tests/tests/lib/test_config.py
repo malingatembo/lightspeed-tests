@@ -5,7 +5,7 @@ import os
 import pytest
 import yaml
 
-from rhos_lightspeed_tests.lib.config import DEFAULT_CONFIG_PATH, load_config
+from rhos_lightspeed_tests.lib.config import load_config
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +23,7 @@ def test_default_config():
     assert config["openstack_assistant_pod"]["name"] == "openstack-assistant"
 
 
-@pytest.mark.parametrize("contents", ["", "[]", "query: {}"])
+@pytest.mark.parametrize("contents", ["", "[]", "query: []"])
 def test_invalid_config_structure(tmp_path, contents):
     path = tmp_path / "config.yaml"
     path.write_text(contents)
@@ -38,10 +38,8 @@ def test_invalid_config_structure(tmp_path, contents):
     [(None, "lab-model"), ("ci-model", "ci-model"), ("", "")],
 )
 def test_goose_model_precedence(tmp_path, monkeypatch, env_model, expected):
-    config = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())
-    config["goose"]["model"] = "lab-model"
     path = tmp_path / "lab.yaml"
-    path.write_text(yaml.safe_dump(config))
+    path.write_text("goose:\n  model: lab-model\n")
     if env_model is not None:
         monkeypatch.setenv("RHOS_LIGHTSPEED_MODEL", env_model)
 
@@ -50,7 +48,7 @@ def test_goose_model_precedence(tmp_path, monkeypatch, env_model, expected):
 
 def test_environment_overrides(tmp_path, monkeypatch):
     path = tmp_path / "config.yaml"
-    path.write_text(DEFAULT_CONFIG_PATH.read_text())
+    path.write_text("rhos_lightspeed:\n  base_url: https://file.example.org\n")
     monkeypatch.setenv("RHOS_LIGHTSPEED_URL", "https://example.org")
     monkeypatch.setenv("RHOS_LIGHTSPEED_TOKEN", "test-value")
     monkeypatch.setenv("RHOS_LIGHTSPEED_MODEL", "test-model")
@@ -89,14 +87,14 @@ def test_environment_overrides(tmp_path, monkeypatch):
         ("rhos_lightspeed", "verify_tls", "false"),
         ("rhos_lightspeed", "timeout", True),
         ("rhos_lightspeed", "lightspeed_stack", []),
+        ("rhos_lightspeed", "token", "dummy"),
         ("query", "default_question", ""),
         ("prometheus", "scrape_timeout", -1),
         ("openshift", "timout", 5),
     ],
 )
 def test_invalid_field(tmp_path, section, key, value):
-    config = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())
-    config[section][key] = value
+    config = {section: {key: value}}
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(config))
 
@@ -105,3 +103,13 @@ def test_invalid_field(tmp_path, section, key, value):
 
     assert str(path) in str(exc.value)
     assert f"{section}.{key}" in str(exc.value)
+
+
+def test_invalid_yaml_is_reported_even_with_env_override(tmp_path, monkeypatch):
+    path = tmp_path / "lab.yaml"
+    path.write_text("rhos_lightspeed:\n  base_url: invalid\n")
+    monkeypatch.setenv("RHOS_LIGHTSPEED_URL", "https://env.example.org")
+
+    with pytest.raises(ValueError, match="rhos_lightspeed.base_url") as exc:
+        load_config(str(path))
+    assert str(path) in str(exc.value)

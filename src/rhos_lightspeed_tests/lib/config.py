@@ -1,6 +1,5 @@
 """Configuration management for RHOS Lightspeed tests."""
 
-import os
 from pathlib import Path
 from typing import Annotated
 
@@ -15,8 +14,7 @@ from pydantic import (
     PositiveInt,
     ValidationError,
 )
-
-DEFAULT_CONFIG_PATH = Path(__file__).with_name("default.yaml")
+from pydantic_settings import BaseSettings
 
 
 def _http_origin(value: str) -> str:
@@ -38,28 +36,32 @@ def _optional_http_url(value: str) -> str:
 class _Section(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
-        validate_assignment=True,
         hide_input_in_errors=True,
         allow_inf_nan=False,
     )
 
 
 class LightspeedStack(_Section):
-    container: str = ""
-    label_selector: str = ""
+    container: str = "lightspeed-service-api"
+    label_selector: str = (
+        "app.kubernetes.io/component=app-server,"
+        "app.kubernetes.io/managed-by=openstack-lightspeed-operator"
+    )
 
 
 class Lightspeed(_Section):
-    base_url: Annotated[str, AfterValidator(_http_origin)]
-    api_prefix: str = Field(pattern=r"^/")
-    timeout: PositiveInt
-    verify_tls: bool
-    namespace: str = ""
+    base_url: Annotated[str, AfterValidator(_http_origin)] = (
+        "https://lightspeed-app-server:8443"
+    )
+    api_prefix: str = Field(default="/v1", pattern=r"^/")
+    timeout: PositiveInt = 30
+    verify_tls: bool = False
+    namespace: str = "openstack-lightspeed"
     lightspeed_stack: LightspeedStack = LightspeedStack()
 
 
 class Query(_Section):
-    default_question: str = Field(min_length=1)
+    default_question: str = Field(default="What is OpenStack?", min_length=1)
 
 
 class Goose(_Section):
@@ -73,59 +75,85 @@ class Prometheus(_Section):
     scrape_timeout: PositiveFloat = 120.0
 
 
+_SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
 class OpenShift(_Section):
-    service_account_token_path: str = ""
-    api_server_ca_cert_path: str = ""
+    service_account_token_path: str = f"{_SERVICE_ACCOUNT_DIR}/token"
+    api_server_ca_cert_path: str = f"{_SERVICE_ACCOUNT_DIR}/ca.crt"
     kubeconfig_path: str = ""
     timeout: PositiveInt = 300
 
 
 class AssistantPod(_Section):
-    namespace: str = ""
-    name: str = ""
+    namespace: str = "openstack"
+    name: str = "openstack-assistant"
 
 
-class Config(_Section):
-    rhos_lightspeed: Lightspeed
-    query: Query
+class FileConfig(_Section):
+    rhos_lightspeed: Lightspeed = Lightspeed()
+    query: Query = Query()
     goose: Goose = Goose()
     prometheus: Prometheus = Prometheus()
     openshift: OpenShift = OpenShift()
     openstack_assistant_pod: AssistantPod = AssistantPod()
 
 
-def _apply_env_override(section: _Section, field: str, variable: str) -> None:
-    value = os.environ.get(variable)
-    if value is None:
-        return
-    try:
-        setattr(section, field, value)
-    except ValidationError as exc:
-        raise ValueError(f"Invalid environment variable {variable}: {exc}") from exc
+_ENV_NAMES = {
+    "rhos_lightspeed.base_url": "RHOS_LIGHTSPEED_URL",
+    "rhos_lightspeed.namespace": "RHOS_LIGHTSPEED_NAMESPACE",
+    "rhos_lightspeed.token": "RHOS_LIGHTSPEED_TOKEN",
+    "rhos_lightspeed.lightspeed_stack.container": "RHOS_LIGHTSPEED_STACK_CONTAINER",
+    "rhos_lightspeed.lightspeed_stack.label_selector": "RHOS_LIGHTSPEED_STACK_LABEL_SELECTOR",
+    "goose.model": "RHOS_LIGHTSPEED_MODEL",
+}
+for _section, _model in (
+    ("prometheus", Prometheus),
+    ("openshift", OpenShift),
+    ("openstack_assistant_pod", AssistantPod),
+):
+    for _field in _model.model_fields:
+        _ENV_NAMES[f"{_section}.{_field}"] = (
+            f"RHOS_LIGHTSPEED_{_section}_{_field}".upper()
+        )
+
+
+class _AuthenticatedLightspeed(Lightspeed):
+    token: str = Field(default="", repr=False)
+
+
+class Config(FileConfig, BaseSettings, case_sensitive=True, env_nested_delimiter="__"):
+    rhos_lightspeed: _AuthenticatedLightspeed = _AuthenticatedLightspeed()
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls, init_settings, env_settings, **kwargs
+    ):
+        # Adapt CI's existing names to the nested keys understood by BaseSettings.
+        env_settings.env_vars = {
+            path.replace(".", "__"): env_settings.env_vars[name]
+            for path, name in _ENV_NAMES.items()
+            if name in env_settings.env_vars
+        }
+        return env_settings, init_settings
 
 
 def load_config(config_path: str | None = None) -> dict:
-    path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
+    values = {}
+    if config_path is not None:
+        try:
+            with Path(config_path).open(encoding="utf-8") as f:
+                file_config = FileConfig.model_validate(yaml.safe_load(f), strict=True)
+            values = file_config.model_dump(exclude_unset=True)
+        except (OSError, UnicodeError, yaml.YAMLError, ValidationError) as exc:
+            raise ValueError(f"Cannot load configuration {config_path}: {exc}") from exc
+
     try:
-        with path.open(encoding="utf-8") as f:
-            config = Config.model_validate(yaml.safe_load(f), strict=True)
-    except (OSError, UnicodeError, yaml.YAMLError, ValidationError) as exc:
-        raise ValueError(f"Cannot load configuration {path}: {exc}") from exc
-
-    ls = config.rhos_lightspeed
-    _apply_env_override(ls, "base_url", "RHOS_LIGHTSPEED_URL")
-    _apply_env_override(ls, "namespace", "RHOS_LIGHTSPEED_NAMESPACE")
-    stack = ls.lightspeed_stack
-    _apply_env_override(stack, "container", "RHOS_LIGHTSPEED_STACK_CONTAINER")
-    _apply_env_override(stack, "label_selector", "RHOS_LIGHTSPEED_STACK_LABEL_SELECTOR")
-    _apply_env_override(config.goose, "model", "RHOS_LIGHTSPEED_MODEL")
-
-    for name in ("prometheus", "openshift", "openstack_assistant_pod"):
-        section = getattr(config, name)
-        for field in type(section).model_fields:
-            variable = f"RHOS_LIGHTSPEED_{name}_{field}".upper()
-            _apply_env_override(section, field, variable)
-
-    result = config.model_dump()
-    result["rhos_lightspeed"]["token"] = os.environ.get("RHOS_LIGHTSPEED_TOKEN", "")
-    return result
+        return Config(**values).model_dump()
+    except ValidationError as exc:
+        # The file has already been validated. Show the CI variable to correct.
+        errors = [
+            f"{_ENV_NAMES['.'.join(error['loc'])]}: {error['msg']}"
+            for error in exc.errors(include_input=False)
+        ]
+        raise ValueError("Invalid environment variable: " + "; ".join(errors)) from exc

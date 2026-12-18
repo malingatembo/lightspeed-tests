@@ -1,4 +1,4 @@
-"""Tests for the installed test runner."""
+"""Tests for the lightspeed-tests command."""
 
 import sys
 from unittest.mock import patch
@@ -7,7 +7,7 @@ import pytest
 import requests
 
 from rhos_lightspeed_tests import main
-from rhos_lightspeed_tests.lib import config as config_module
+from rhos_lightspeed_tests.lib.config import load_config
 
 
 def test_config_and_pytest_options(tmp_path, monkeypatch):
@@ -17,11 +17,8 @@ def test_config_and_pytest_options(tmp_path, monkeypatch):
         """\
 rhos_lightspeed:
   base_url: https:example.org
-  api_prefix: /v1
   timeout: 7
   verify_tls: true
-query:
-  default_question: Custom question
 """
     )
     monkeypatch.setattr(
@@ -43,7 +40,7 @@ query:
         assert main() == pytest.ExitCode.OK
 
     post.assert_called_once_with(
-        "https://example.org/v1/query", json={"query": "Custom question"}, timeout=7
+        "https://example.org/v1/query", json={"query": "What is OpenStack?"}, timeout=7
     )
     assert (tmp_path / "results.xml").is_file()
 
@@ -61,17 +58,6 @@ def test_config_file_error_stops_collection(tmp_path, monkeypatch, capsys, conte
     error = capsys.readouterr().err
     assert "config.yaml" in error
     assert "Traceback" not in error
-
-
-def test_invalid_default_stops_collection(tmp_path, monkeypatch, capsys):
-    path = tmp_path / "default.yaml"
-    path.write_text("query: {}")
-    monkeypatch.setattr(config_module, "DEFAULT_CONFIG_PATH", path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "argv", ["lightspeed-tests", "--collect-only"])
-
-    assert main() == pytest.ExitCode.USAGE_ERROR
-    assert str(path) in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -121,8 +107,6 @@ def test_settings(config, edit):
     monkeypatch.setenv("RHOS_LIGHTSPEED_MODEL", "original")
     monkeypatch.setattr(sys, "argv", ["lightspeed-tests", str(test_file)])
 
-    with patch(
-        "rhos_lightspeed_tests.load_config", wraps=config_module.load_config
-    ) as load:
+    with patch("rhos_lightspeed_tests.load_config", wraps=load_config) as load:
         assert main() == pytest.ExitCode.OK
     load.assert_called_once_with(None)
