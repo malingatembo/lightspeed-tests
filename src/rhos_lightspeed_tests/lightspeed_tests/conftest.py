@@ -4,16 +4,19 @@ from copy import deepcopy
 
 import pytest
 
-from rhos_lightspeed_tests import CONFIG_KEY
+import rhos_lightspeed_tests as runner
 from rhos_lightspeed_tests.lib.client import RHOSLightspeedClient
-from rhos_lightspeed_tests.lib.config import load_config
+
+
+def pytest_addoption(pluginmanager):
+    # Direct pytest runs load the same plugin that the CLI registers at startup.
+    if not pluginmanager.is_registered(runner):
+        pluginmanager.register(runner, runner.__name__)
 
 
 @pytest.fixture
 def config(pytestconfig):
-    if CONFIG_KEY in pytestconfig.stash:
-        return deepcopy(pytestconfig.stash[CONFIG_KEY])
-    return load_config()
+    return deepcopy(pytestconfig.stash[runner.CONFIG_KEY])
 
 
 @pytest.fixture

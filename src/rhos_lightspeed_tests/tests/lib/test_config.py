@@ -23,6 +23,31 @@ def test_default_config():
     assert config["openstack_assistant_pod"]["name"] == "openstack-assistant"
 
 
+@pytest.mark.parametrize("contents", ["", "[]", "query: {}"])
+def test_invalid_config_structure(tmp_path, contents):
+    path = tmp_path / "config.yaml"
+    path.write_text(contents)
+
+    with pytest.raises(ValueError) as exc:
+        load_config(str(path))
+    assert str(path) in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("env_model", "expected"),
+    [(None, "lab-model"), ("ci-model", "ci-model"), ("", "")],
+)
+def test_goose_model_precedence(tmp_path, monkeypatch, env_model, expected):
+    config = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())
+    config["goose"]["model"] = "lab-model"
+    path = tmp_path / "lab.yaml"
+    path.write_text(yaml.safe_dump(config))
+    if env_model is not None:
+        monkeypatch.setenv("RHOS_LIGHTSPEED_MODEL", env_model)
+
+    assert load_config(str(path))["goose"]["model"] == expected
+
+
 def test_environment_overrides(tmp_path, monkeypatch):
     path = tmp_path / "config.yaml"
     path.write_text(DEFAULT_CONFIG_PATH.read_text())
@@ -32,6 +57,9 @@ def test_environment_overrides(tmp_path, monkeypatch):
     monkeypatch.setenv("RHOS_LIGHTSPEED_NAMESPACE", "test-ns")
     monkeypatch.setenv("RHOS_LIGHTSPEED_STACK_CONTAINER", "api")
     monkeypatch.setenv("RHOS_LIGHTSPEED_STACK_LABEL_SELECTOR", "app=test")
+    monkeypatch.setenv(
+        "RHOS_LIGHTSPEED_PROMETHEUS_URL", "https://Metrics.Example.org/monitoring"
+    )
     monkeypatch.setenv("RHOS_LIGHTSPEED_PROMETHEUS_API_TIMEOUT", "2.5")
     monkeypatch.setenv("RHOS_LIGHTSPEED_OPENSHIFT_TIMEOUT", "45")
     monkeypatch.setenv("RHOS_LIGHTSPEED_OPENSTACK_ASSISTANT_POD_NAME", "assistant")
@@ -44,6 +72,7 @@ def test_environment_overrides(tmp_path, monkeypatch):
     assert ls["namespace"] == "test-ns"
     assert ls["lightspeed_stack"] == {"container": "api", "label_selector": "app=test"}
     assert config["goose"]["model"] == "test-model"
+    assert config["prometheus"]["url"] == "https://metrics.example.org/monitoring"
     assert config["prometheus"]["api_timeout"] == 2.5
     assert config["openshift"]["timeout"] == 45
     assert config["openstack_assistant_pod"]["name"] == "assistant"
@@ -53,6 +82,10 @@ def test_environment_overrides(tmp_path, monkeypatch):
     ("section", "key", "value"),
     [
         ("rhos_lightspeed", "base_url", "invalid"),
+        ("rhos_lightspeed", "base_url", "https://example.org/v1"),
+        ("rhos_lightspeed", "base_url", "https://example.org/?project=lab"),
+        ("rhos_lightspeed", "base_url", "https://example.org/#lab"),
+        ("rhos_lightspeed", "base_url", "https://user@example.org"),
         ("rhos_lightspeed", "verify_tls", "false"),
         ("rhos_lightspeed", "timeout", True),
         ("rhos_lightspeed", "lightspeed_stack", []),

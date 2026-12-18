@@ -17,9 +17,9 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
-    path = config.getoption("--config")
-    if path is None:
+    if config.option.help:
         return
+    path = config.getoption("--config")
     try:
         config.stash[CONFIG_KEY] = load_config(path)
     except ValueError as exc:

@@ -19,13 +19,20 @@ from pydantic import (
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("default.yaml")
 
 
-def _validate_url(value: str) -> str:
-    if value:
-        HttpUrl(value)
-    return value
+def _http_origin(value: str) -> str:
+    url = HttpUrl(value)
+    if url.path != "/" or any(
+        part is not None
+        for part in (url.username, url.password, url.query, url.fragment)
+    ):
+        raise ValueError(
+            "expected an HTTP(S) origin with only a scheme, host and optional port"
+        )
+    return str(url).removesuffix("/")
 
 
-ServiceURL = Annotated[str, AfterValidator(_validate_url)]
+def _optional_http_url(value: str) -> str:
+    return str(HttpUrl(value)) if value else ""
 
 
 class _Section(BaseModel):
@@ -43,7 +50,7 @@ class LightspeedStack(_Section):
 
 
 class Lightspeed(_Section):
-    base_url: ServiceURL = Field(min_length=1)
+    base_url: Annotated[str, AfterValidator(_http_origin)]
     api_prefix: str = Field(pattern=r"^/")
     timeout: PositiveInt
     verify_tls: bool
@@ -60,7 +67,7 @@ class Goose(_Section):
 
 
 class Prometheus(_Section):
-    url: ServiceURL = ""
+    url: Annotated[str, AfterValidator(_optional_http_url)] = ""
     ca_cert_path: str = ""
     api_timeout: PositiveFloat = 10.0
     scrape_timeout: PositiveFloat = 120.0
@@ -87,6 +94,16 @@ class Config(_Section):
     openstack_assistant_pod: AssistantPod = AssistantPod()
 
 
+def _apply_env_override(section: _Section, field: str, variable: str) -> None:
+    value = os.environ.get(variable)
+    if value is None:
+        return
+    try:
+        setattr(section, field, value)
+    except ValidationError as exc:
+        raise ValueError(f"Invalid environment variable {variable}: {exc}") from exc
+
+
 def load_config(config_path: str | None = None) -> dict:
     path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
     try:
@@ -96,21 +113,18 @@ def load_config(config_path: str | None = None) -> dict:
         raise ValueError(f"Cannot load configuration {path}: {exc}") from exc
 
     ls = config.rhos_lightspeed
-    ls.base_url = os.environ.get("RHOS_LIGHTSPEED_URL", ls.base_url)
-    ls.namespace = os.environ.get("RHOS_LIGHTSPEED_NAMESPACE", ls.namespace)
+    _apply_env_override(ls, "base_url", "RHOS_LIGHTSPEED_URL")
+    _apply_env_override(ls, "namespace", "RHOS_LIGHTSPEED_NAMESPACE")
     stack = ls.lightspeed_stack
-    stack.container = os.environ.get("RHOS_LIGHTSPEED_STACK_CONTAINER", stack.container)
-    stack.label_selector = os.environ.get(
-        "RHOS_LIGHTSPEED_STACK_LABEL_SELECTOR", stack.label_selector
-    )
-    config.goose.model = os.environ.get("RHOS_LIGHTSPEED_MODEL", config.goose.model)
+    _apply_env_override(stack, "container", "RHOS_LIGHTSPEED_STACK_CONTAINER")
+    _apply_env_override(stack, "label_selector", "RHOS_LIGHTSPEED_STACK_LABEL_SELECTOR")
+    _apply_env_override(config.goose, "model", "RHOS_LIGHTSPEED_MODEL")
 
     for name in ("prometheus", "openshift", "openstack_assistant_pod"):
         section = getattr(config, name)
         for field in type(section).model_fields:
             variable = f"RHOS_LIGHTSPEED_{name}_{field}".upper()
-            if variable in os.environ:
-                setattr(section, field, os.environ[variable])
+            _apply_env_override(section, field, variable)
 
     result = config.model_dump()
     result["rhos_lightspeed"]["token"] = os.environ.get("RHOS_LIGHTSPEED_TOKEN", "")
